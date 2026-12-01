@@ -66,12 +66,28 @@ MIN_REFERENCES = 400
 # L'Excel peut conserver Statut=Nouveau : c'est ce script qui décide de l'afficher.
 NOUVEAU_DUREE_JOURS = 60
 
-EDITO_DEFAUT = (
-    "À l'approche des beaux jours, votre carte des vins retrouve naturellement "
-    "des allures ensoleillées. C'est la saison idéale pour redécouvrir nos rosés "
-    "de Provence, nos Chablis frais et minéraux, et l'ensemble de notre sélection "
-    "actuelle. Bonne lecture et bonnes dégustations."
-)
+# Édito par défaut selon la saison (utilisé quand le Master n'a pas d'onglet Edito rempli)
+EDITOS_SAISON = {
+    "hiver": ("Les soirées rallongent et les assiettes se font plus généreuses : c'est la saison des rouges "
+              "qui ont du corps, des blancs de garde qui tiennent tête au gibier et aux fromages, et des bulles "
+              "qu'on prépare pour les fêtes. Retrouvez dans ce tarif notre sélection d'hiver et nos nouvelles "
+              "références. Bonnes dégustations au coin du feu."),
+    "printemps": ("À l'approche des beaux jours, votre carte des vins retrouve naturellement des allures "
+                  "ensoleillées. C'est la saison idéale pour redécouvrir nos rosés de Provence, nos Chablis frais "
+                  "et minéraux, et l'ensemble de notre sélection actuelle. Bonne lecture et bonnes dégustations."),
+    "ete": ("Terrasses pleines et apéritifs qui s'étirent : place aux rosés, aux blancs vifs et aux rouges "
+            "légers à servir frais. Toute notre sélection d'été est dans ce tarif. Bonnes dégustations."),
+    "automne": ("Vendanges rentrées, cartes renouvelées : l'automne est le moment des nouveaux millésimes, des "
+                "rouges de caractère et des accords de saison. Bonne lecture et bonnes dégustations."),
+}
+
+
+def edito_saison(d=None):
+    m = (d or date.today()).month
+    return EDITOS_SAISON["hiver" if m in (12, 1, 2) else "printemps" if m in (3, 4, 5) else "ete" if m in (6, 7, 8) else "automne"]
+
+
+EDITO_DEFAUT = edito_saison()
 
 
 # ===================================================================
