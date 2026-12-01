@@ -22,6 +22,7 @@ Conçu pour tourner en CI (GitHub Actions) sans supervision :
 
 import argparse
 import json
+import re
 import sys
 from datetime import date, datetime
 
@@ -313,6 +314,82 @@ def read_master(path):
 
 
 # ===================================================================
+# Harmonisation (01/12/2026) : sous-régions et millésimes d'un même vin
+# ===================================================================
+# Les lignes reprises de Vinistoria portent ses libellés de sous-région
+# ("Vallée du Rhône Septentrionale"...) ; on les ramène au vocabulaire du
+# tarif, sinon un même vin apparaît dans deux rubriques.
+SOUS_REGION_ALIAS = {
+    "Rhône": {"Vallée du Rhône Septentrionale": "Septentrional", "Vallée du Rhône Méridionale": "Méridional",
+              "Vallée du Rhône Régional": "Régionaux", "Vallée du Rhône Régionale": "Régionaux"},
+    "Bourgogne": {"Mâconnais": "Maconnais", "Chablisien-Auxerrois": "Chablisien",
+                  "Bourgogne-Côteaux Bourguignons": "Régionaux"},
+    "Bordeaux": {"Libournais": "Rive Droite", "Médoc": "Rive Gauche", "Graves": "Rive Gauche",
+                 "Entre Deux Mers": "Régionaux et Côtes", "Blayais-Bourgeais": "Régionaux et Côtes",
+                 "Bordeaux-Bordeaux Supérieur": "Régionaux et Côtes"},
+    "Occitanie": {"Sud Ouest": "Sud-Ouest", "Côteaux du Languedoc": "Languedoc Roussillon",
+                  "Vin de France": "Languedoc Roussillon"},
+    "Provence-Corse": {"Côteaux Varois": "Provence", "Côteaux d'Aix en Provence": "Provence"},
+    "Bulles": {"Champagne": "", "Provence": ""},
+    "Spiritueux": {"Languedoc Roussillon": ""},
+}
+# Régions présentées sans sous-rubrique dans le tarif (les sous-régions Vinistoria y sont retirées)
+SANS_SOUS_REGION = {"Alsace", "Beaujolais", "Loire", "Jura", "Savoie", "Île-de-France"}
+
+
+def _cle_vin(it):
+    import unicodedata
+    def n(s):
+        s = unicodedata.normalize("NFD", s or "").encode("ascii", "ignore").decode().lower()
+        s = re.sub(r"\b(rouge|blanc|rose|cuvee)\b", " ", s)
+        return re.sub(r"[^a-z0-9]+", " ", s).strip()
+    return (n(it["domaine"]), n(it["cuvee"]), it["couleur"], it["format"], n(it["appellation"]))
+
+
+def _annee(m):
+    m = str(m or "").strip()
+    return int(m[:4]) if re.match(r"^(19|20)\d\d", m) else None
+
+
+def harmoniser(items):
+    """1) sous-régions ramenées au vocabulaire du tarif ;
+    2) même vin sur plusieurs millésimes : une ligne « 2023/24 » devient « 2023 » quand le 2024 a sa propre ligne ;
+    3) règle d'Alex : l'ancien millésime n'est gardé que s'il reste du stock, sinon seul le suivant apparaît."""
+    n_sr = n_mil = 0
+    for it in items:
+        sr = it["sous_region"]
+        if it["region"] in SANS_SOUS_REGION:
+            nv = ""
+        else:
+            nv = SOUS_REGION_ALIAS.get(it["region"], {}).get(sr, sr)
+        if nv != sr:
+            it["sous_region"] = nv
+            n_sr += 1
+    groupes = {}
+    for it in items:
+        groupes.setdefault(_cle_vin(it), []).append(it)
+    retirer = set()
+    for g in groupes.values():
+        if len(g) < 2:
+            continue
+        annees = {_annee(x["millesime"]) for x in g if re.fullmatch(r"(19|20)\d\d", str(x["millesime"]).strip())}
+        for x in g:
+            m = re.fullmatch(r"((?:19|20)\d\d)\s*[/-]\s*(\d{2,4})", str(x["millesime"]).strip())
+            if m and int(m.group(1)[:2] + m.group(2)[-2:]) in annees:
+                x["millesime"] = m.group(1)
+                n_mil += 1
+        datés = sorted([x for x in g if _annee(x["millesime"])], key=lambda x: _annee(x["millesime"]))
+        for i, x in enumerate(datés[:-1]):
+            plus_recent = [y for y in datés[i + 1:] if _annee(y["millesime"]) > _annee(x["millesime"])]
+            if plus_recent and x["stock"] is not None and x["stock"] <= 0:
+                retirer.add(id(x))
+    gardes = [it for it in items if id(it) not in retirer]
+    log(f"Harmonisation : {n_sr} sous-régions corrigées | {n_mil} millésimes « 2023/24 » ramenés à l'année du code | "
+        f"{len(retirer)} anciens millésimes sans stock retirés (le suivant reste affiché).")
+    return gardes
+
+
+# ===================================================================
 # Main
 # ===================================================================
 
@@ -325,6 +402,7 @@ def main():
 
     log(f"Lecture de {args.excel}")
     items, edition_from_file, edito = read_master(args.excel)
+    items = harmoniser(items)
 
     if len(items) < MIN_REFERENCES:
         fail(f"seulement {len(items)} références (seuil minimal : {MIN_REFERENCES}). "
