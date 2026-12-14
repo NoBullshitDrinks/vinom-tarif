@@ -381,27 +381,61 @@ def harmoniser(items):
         if nv != sr:
             it["sous_region"] = nv
             n_sr += 1
-    groupes = {}
+    # Même vin sur plusieurs lignes (un code Vinistoria par millésime : 6 premiers chiffres communs,
+    # ex. 10906424 / 10906425) : une seule ligne affichée, au nom le plus complet, au code du plus ancien
+    # millésime qui a encore au moins un carton (6 bt), sinon au plus récent ; millésime « 2024/25 » si deux en ont.
+    def pref(it):
+        m = re.match(r"^(\d{6})(\d{2}|NM)([A-Z]*)$", str(it["id"]).strip().upper())
+        return (m.group(1), m.group(3), it["format"], it["couleur"]) if m else None
+    STOP = {"rouge", "blanc", "rose", "cuvee", "domaine", "chateau", "de", "du", "des", "la", "le", "les", "nue", "bio"}
+    def mots(it):
+        import unicodedata
+        s = unicodedata.normalize("NFD", it["cuvee"] or "").encode("ascii", "ignore").decode().lower()
+        return {t for t in re.sub(r"[^a-z0-9]+", " ", s).split() if t not in STOP}
+    def meme_vin(a, b):
+        if a["prix"] and b["prix"] and abs(a["prix"] - b["prix"]) / max(a["prix"], b["prix"]) > 0.05:
+            return False
+        ya, yb = _annee(a["millesime"]), _annee(b["millesime"])
+        if ya and yb and abs(ya - yb) > 1:
+            return False
+        if re.search(r"\b(19|20)\d\d\b", (a["cuvee"] or "") + " " + (b["cuvee"] or "")):
+            return False
+        ma, mb = mots(a), mots(b)
+        return not ma or not mb or ma <= mb or mb <= ma
+    familles = {}
     for it in items:
-        groupes.setdefault(_cle_vin(it), []).append(it)
+        k = pref(it)
+        if k:
+            familles.setdefault(k, []).append(it)
     retirer = set()
-    for g in groupes.values():
+    n_fus = 0
+    for g in familles.values():
         if len(g) < 2:
             continue
-        annees = {_annee(x["millesime"]) for x in g if re.fullmatch(r"(19|20)\d\d", str(x["millesime"]).strip())}
+        g = [x for x in g if any(meme_vin(x, y) for y in g if y is not x)]
+        if len(g) < 2:
+            continue
+        def an(x):
+            return _annee(x["millesime"]) or 0
+        dispo = [x for x in g if (x["stock"] or 0) > 0]
+        vivants = sorted([x for x in dispo if (x["stock"] or 0) >= 6] or dispo, key=an)
+        montre = vivants[0] if vivants else max(g, key=an)
+        nom = max(g, key=lambda x: (not x.get("nouveau"), len(x["cuvee"] or "")))
+        ans = sorted({an(x) for x in vivants if an(x)})
+        garde = dict(montre)
+        garde["cuvee"], garde["domaine"], garde["label_display"], garde["label_tags"] = nom["cuvee"], nom["domaine"] or montre["domaine"], nom["label_display"], nom["label_tags"]
+        garde["sous_region"] = nom["sous_region"]
+        garde["millesime"] = f"{ans[0]}/{str(ans[-1])[2:]}" if len(ans) > 1 else (str(ans[0]) if ans else montre["millesime"])
+        garde["stock"] = sum((x["stock"] or 0) for x in vivants) if vivants else montre["stock"]
+        garde["pepite"] = any(x.get("pepite") for x in g)
+        montre.clear(); montre.update(garde)
         for x in g:
-            m = re.fullmatch(r"((?:19|20)\d\d)\s*[/-]\s*(\d{2,4})", str(x["millesime"]).strip())
-            if m and int(m.group(1)[:2] + m.group(2)[-2:]) in annees:
-                x["millesime"] = m.group(1)
-                n_mil += 1
-        datés = sorted([x for x in g if _annee(x["millesime"])], key=lambda x: _annee(x["millesime"]))
-        for i, x in enumerate(datés[:-1]):
-            plus_recent = [y for y in datés[i + 1:] if _annee(y["millesime"]) > _annee(x["millesime"])]
-            if plus_recent and x["stock"] is not None and x["stock"] <= 0:
+            if x is not montre:
                 retirer.add(id(x))
+        n_fus += 1
     gardes = [it for it in items if id(it) not in retirer]
-    log(f"Harmonisation : {n_sr} sous-régions corrigées | {n_mil} millésimes « 2023/24 » ramenés à l'année du code | "
-        f"{len(retirer)} anciens millésimes sans stock retirés (le suivant reste affiché).")
+    log(f"Harmonisation : {n_sr} sous-régions corrigées | {n_fus} vins présents sur plusieurs lignes (plusieurs millésimes) "
+        f"regroupés en une ligne, {len(retirer)} lignes en double masquées.")
     return gardes
 
 
